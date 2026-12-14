@@ -1,0 +1,2 @@
+Vendored Work licence: a fixture of the PackageBuilder test package.
+A licence may hold $<TARGET_FILE:nothing> and keep it.

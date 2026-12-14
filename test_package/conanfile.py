@@ -15,6 +15,8 @@ class CMakePackageBuilderTestConan(ConanFile):
 
     def requirements(self):
         self.requires(self.tested_reference_str)
+        # A real Conan package for the notices to find, on every OS.
+        self.requires("zlib/1.3.1")
 
     def layout(self):
         cmake_layout(self)
@@ -24,14 +26,46 @@ class CMakePackageBuilderTestConan(ConanFile):
         # argument and that holds the GUI app alone. The cache keeps every variable a configure
         # sets, so each configure sets it.
         cmake = CMake(self)
-        cmake.configure(variables={"PACKAGE_BUILDER_TEST_BARE": "ON"})
+        cmake.configure(
+            variables={"PACKAGE_BUILDER_TEST_BARE": "ON", "PACKAGE_BUILDER_TEST_FAILURE": ""}
+        )
+
+        # The full sample fails to configure on each link whose licence the notices cannot account
+        # for, one provoked per configure, with the error that names it. CMake wraps the lines of
+        # an error, so the check reads the words alone.
+        failures = {
+            "UNLICENSED": "ships no licence",
+            "INVISIBLE": "is not a target visible from",
+            "UNREADABLE": "through a generator expression",
+            "PROPERTY": "through a generator expression",
+        }
+        for failure, error in failures.items():
+            stderr = StringIO()
+            try:
+                cmake.configure(
+                    variables={
+                        "PACKAGE_BUILDER_TEST_BARE": "OFF",
+                        "PACKAGE_BUILDER_TEST_FAILURE": failure,
+                    },
+                    stderr=stderr,
+                )
+            except ConanException:
+                if error not in " ".join(stderr.getvalue().split()):
+                    raise ConanException(
+                        f"The {failure} configure failed without '{error}':\n{stderr.getvalue()}"
+                    )
+            else:
+                raise ConanException(f"The {failure} configure succeeded.")
 
         # The full sample names the GUI app as its PRIMARY_TARGET, so the configure must not warn
         # that the package lacks one; nor, on Linux, that the app or the command-line tool has no
         # .desktop file. CMake writes warnings to stderr, which is captured to check and then
         # passed through.
         stderr = StringIO()
-        cmake.configure(variables={"PACKAGE_BUILDER_TEST_BARE": "OFF"}, stderr=stderr)
+        cmake.configure(
+            variables={"PACKAGE_BUILDER_TEST_BARE": "OFF", "PACKAGE_BUILDER_TEST_FAILURE": ""},
+            stderr=stderr,
+        )
         sys.stderr.write(stderr.getvalue())
         if "PRIMARY_TARGET is not set" in stderr.getvalue():
             raise ConanException("The configure warned that the package lacks a PRIMARY_TARGET.")
@@ -41,9 +75,9 @@ class CMakePackageBuilderTestConan(ConanFile):
 
     # The configure checks the package configuration; this checks the archive CPack stages from
     # it: one file named CPACK_PACKAGE_FILE_NAME, holding the listed app and tool and not the
-    # unlisted game, and with a dynamically linked MSVC runtime, that runtime beside them; and the
-    # archive of the other project's package. On Windows it also compiles both packages' one-click
-    # installers and checks the scripts they compiled.
+    # unlisted game, and with a dynamically linked MSVC runtime, that runtime beside them, and the
+    # third-party notices; and the archive of the other project's package. On Windows it also
+    # compiles both packages' one-click installers and checks the scripts they compiled.
     def test(self):
         self.run(f"cpack -G ZIP -C {self.settings.build_type}", cwd=self.build_folder)
         archives = list(Path(self.build_folder).glob("*.zip"))
@@ -53,6 +87,10 @@ class CMakePackageBuilderTestConan(ConanFile):
             raise ConanException(f"Expected one PackageBuilderTest archive, found {archives}.")
         with zipfile.ZipFile(archives[0]) as archive:
             names = archive.namelist()
+            notices_names = [name for name in names if name.endswith("bin/THIRD-PARTY-NOTICES.txt")]
+            if len(notices_names) != 1:
+                raise ConanException(f"Expected one bin/THIRD-PARTY-NOTICES.txt, found: {names}")
+            notices = archive.read(notices_names[0])
         if not any(re.search(r"bin/test-tool(\.exe)?$", name) for name in names):
             raise ConanException(f"The archive lacks the listed tool: {names}")
         if not any(re.search(r"bin/test-app(\.exe)?$", name) for name in names):
@@ -70,6 +108,35 @@ class CMakePackageBuilderTestConan(ConanFile):
             name.endswith("bin/LICENSE.txt") for name in names
         ):
             raise ConanException(f"The archive lacks the licence: {names}")
+
+        # The notices hold one section per licence of the work the three executables link, sorted
+        # by name: the game's and the vendored work's, registered, and zlib's, read off its Conan
+        # package. A licence that holds "$<" keeps it, and neither the work no runtime target links
+        # nor CMakeDeps' internal CONAN_LIB targets get a section.
+        text = notices.decode().replace("\r\n", "\n")
+        headings = re.findall(r"^-{80}\n(.+)\n-{80}$", text, flags=re.MULTILINE)
+        if headings != ["Game Work: LICENSE.txt", "Vendored Work: LICENSE.txt", "ZLIB: LICENSE"]:
+            raise ConanException(f"The notices carry the wrong sections: {headings}")
+        if "$<TARGET_FILE:nothing>" not in text:
+            raise ConanException(f"The notices lost a licence's literal '$<':\n{text}")
+        for absent in ("Unlinked Work", "CONAN_LIB"):
+            if absent in text:
+                raise ConanException(f"The notices name {absent}:\n{text}")
+
+        # The project's binary directory holds the build tree's one copy of the notices, the one
+        # the archive installed, and no copy lies beside an executable. CPack's staging copies are
+        # the package's, not the build tree's.
+        build_copies = [
+            path
+            for path in Path(self.build_folder).rglob("THIRD-PARTY-NOTICES.txt")
+            if "_CPack_Packages" not in path.parts
+        ]
+        if build_copies != [Path(self.build_folder) / "THIRD-PARTY-NOTICES.txt"]:
+            raise ConanException(
+                f"Expected the build tree's one THIRD-PARTY-NOTICES.txt at its root: {build_copies}"
+            )
+        if build_copies[0].read_bytes() != notices:
+            raise ConanException("The build tree's notices differ from the archive's.")
 
         # A project packages what its own directory installs, the directories below it included.
         # The other project's package is the build tree's second, configured in its own binary
@@ -112,6 +179,9 @@ class CMakePackageBuilderTestConan(ConanFile):
             raise ConanException(f"The other archive lacks its app: {other_names}")
         if any(re.search(r"test-(app|game|tool)", name) for name in other_names):
             raise ConanException(f"The other archive holds the sample's files: {other_names}")
+        # The other package does not opt in to the notices.
+        if any(name.endswith("THIRD-PARTY-NOTICES.txt") for name in other_names):
+            raise ConanException(f"The other archive holds notices: {other_names}")
 
         # Only makensis checks the one-click installer's template and the PATH plugin it loads, so
         # the test compiles the installers.

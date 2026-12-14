@@ -2,6 +2,7 @@ include_guard(GLOBAL)
 
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
+include("${CMAKE_CURRENT_LIST_DIR}/PackageBuilderThirdPartyNotices.cmake")
 
 # Fails fast if the current project has not called package_create() before other PackageBuilder
 # entry points. Each project's package is its own, so another project's call does not count.
@@ -141,9 +142,11 @@ endfunction()
 # that version plus a SemVer pre-release or build suffix (1.0.0-alpha); VENDOR names the publisher,
 # which also becomes the parent folder of the Windows install directory; REQUIRE_LICENSE_ACCEPTANCE
 # makes the Windows installer show the LICENSE and wait for the user to accept it before installing.
+# THIRD_PARTY_NOTICES makes the package carry THIRD-PARTY-NOTICES.txt, the licences of the
+# third-party work its runtime targets link (PackageBuilderThirdPartyNotices.cmake).
 function(package_create)
     cmake_parse_arguments(
-        PARSE_ARGV 0 PACKAGE_CREATE "REQUIRE_LICENSE_ACCEPTANCE"
+        PARSE_ARGV 0 PACKAGE_CREATE "REQUIRE_LICENSE_ACCEPTANCE;THIRD_PARTY_NOTICES"
         "PRIMARY_TARGET;DISPLAY_NAME;ICON;VERSION;VENDOR" "DESKTOP_LINKS;MENU_LINKS")
 
     # A project describes one package, so it states its identity once.
@@ -167,6 +170,8 @@ function(package_create)
     set_property(GLOBAL PROPERTY ${PROJECT_NAME}_PACKAGE_VENDOR "${PACKAGE_CREATE_VENDOR}")
     set_property(GLOBAL PROPERTY ${PROJECT_NAME}_PACKAGE_REQUIRE_LICENSE_ACCEPTANCE
                                  "${PACKAGE_CREATE_REQUIRE_LICENSE_ACCEPTANCE}")
+    set_property(GLOBAL PROPERTY ${PROJECT_NAME}_PACKAGE_THIRD_PARTY_NOTICES
+                                 "${PACKAGE_CREATE_THIRD_PARTY_NOTICES}")
     set_property(GLOBAL PROPERTY ${PROJECT_NAME}_PACKAGE_PRIMARY_TARGET
                                  "${PACKAGE_CREATE_PRIMARY_TARGET}")
     set_property(GLOBAL PROPERTY ${PROJECT_NAME}_PACKAGE_DISPLAY_NAME
@@ -625,6 +630,12 @@ function(package_install)
               "${PROJECT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
         DESTINATION ${install_destination}
         COMPONENT Development)
+
+    # Written before the early return below: a package CPack skips still installs.
+    get_property(_third_party_notices GLOBAL PROPERTY ${PROJECT_NAME}_PACKAGE_THIRD_PARTY_NOTICES)
+    if(_third_party_notices)
+        _package_install_third_party_notices(${runtime_targets})
+    endif()
 
     # -------------------------------------------------------------------
     # CPack configuration

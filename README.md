@@ -27,14 +27,14 @@ Add the following to your `conanfile.py`:
 
 ```python
 def requirements(self):
-    self.requires("cmake-package-builder/5.0.0") #recipe: https://github.com/tnt-music-studios/cmake-package-builder.git
+    self.requires("cmake-package-builder/5.1.0") #recipe: https://github.com/tnt-music-studios/cmake-package-builder.git
 ```
 
 Or in `conanfile.txt`:
 
 ```ini
 [requires]
-cmake-package-builder/5.0.0 #recipe: https://github.com/tnt-music-studios/cmake-package-builder.git
+cmake-package-builder/5.1.0 #recipe: https://github.com/tnt-music-studios/cmake-package-builder.git
 
 [generators]
 CMakeDeps
@@ -65,7 +65,7 @@ include(FetchContent)
 FetchContent_Declare(
     PackageBuilder
     GIT_REPOSITORY https://github.com/tnt-music-studios/cmake-package-builder
-    GIT_TAG v5.0.0
+    GIT_TAG v5.1.0
 )
 FetchContent_MakeAvailable(PackageBuilder)
 
@@ -136,6 +136,7 @@ It also takes the package's identity, all optional:
 | `MENU_LINKS` | See [Start Menu links](#start-menu-links). |
 | `VERSION` | See above. |
 | `REQUIRE_LICENSE_ACCEPTANCE` | A flag for a package whose licence the user must accept before installing, such as a proprietary EULA: the Windows installer shows the `LICENSE` and installs only once the user clicks *I Agree*, in both [installer modes](#windows-one-click-installer). Without it, as suits a permissive licence, the installer shows no licence page. |
+| `THIRD_PARTY_NOTICES` | A flag for a package that must carry the licences of the third-party work it links: `package_install()` writes them into `THIRD-PARTY-NOTICES.txt` and installs it to `bin`. See [Third-party notices](#third-party-notices). |
 
 A project's package is its own: what `package_create()` records is keyed by `PROJECT_NAME`, as the project's registered targets are, so every PackageBuilder function reads its own project's package and nothing another project's `package_create()` passed reaches it. An argument a project does not pass takes its default. A second `package_create()` in one project is a configure error. A workspace that configures several projects in one build tree gives each its own `package_create()`, and each of them can package (see [Generate Package Install Logic](#generate-package-install-logic)).
 
@@ -487,6 +488,71 @@ package_install()
 `InstallRequiredSystemLibraries`'s other inputs, such as `CMAKE_INSTALL_DEBUG_LIBRARIES` and
 `CMAKE_INSTALL_UCRT_LIBRARIES`, apply as usual.
 
+### Third-party notices
+
+A package whose `package_create()` passes `THIRD_PARTY_NOTICES` carries `THIRD-PARTY-NOTICES.txt`:
+the licence of every piece of third-party work its runtime targets link, each in a section headed
+by the work's name and the licence file's. `package_install()` reads what the file holds off the
+link graph, so a newly linked dependency's licence reaches it with no further change. A package
+without the flag gets no file. The file holds:
+
+- every licence registered with `package_register_third_party_license()` on a target that a
+  runtime target links, or on the runtime target itself;
+- for every linked imported target that lies in a Conan package, each distinct licence text under
+  that package's `licenses/` folder, once, named after the target's namespace (`ZLIB` for
+  `ZLIB::ZLIB`). A target's Conan package is the nearest folder holding `conaninfo.txt` at or above
+  its headers or library. A package that holds nothing but Conan's own metadata, as a stand-in for
+  a system library does, ships no code and needs no notice.
+
+An imported target that lies in no Conan package is taken as a system library, which the package
+does not ship, so it brings no section: a library you bundle from outside Conan needs a
+registration. A link that one generator-expression condition guards, such as
+`$<$<CONFIG:Debug>:my_lib>`, counts as linked, so the file errs towards a notice too many, never one
+too few.
+
+Work the link graph cannot show, such as vendored sources or art embedded as binary data, is
+registered on the target that compiles it in:
+
+```cmake
+package_register_third_party_license(<target> <name> <license_file>)
+```
+
+`<license_file>` is relative to the calling `CMakeLists.txt`, and `<name>`, which heads the section,
+holds neither `|` nor `;`. A text the work's authors ask to accompany it, such as a trademark
+notice, is registered the same way under the same name. The target may be an alias, and
+registration needs no `package_create()` first, so a subproject or a module included early registers
+its own work:
+
+```cmake
+# A command-line tool that compiles in a vendored parser registers it on its own executable
+package_add_executable(my_tool src/main.cpp vendored/parser/parser.c)
+package_register_third_party_license(my_tool "Parser" vendored/parser/LICENSE)
+
+# A library that embeds a font: every runtime target that links it carries the font's licence
+package_add_library(my_ui src/ui.cpp)
+package_register_third_party_license(my_ui "Example Font" resources/fonts/OFL.txt)
+```
+
+The file covers every registered runtime target of the project, whatever its
+[component](#install-components): one file has one content, and only the union of what the targets
+link is never short. `package_install()` reads the link graph as it stands when it runs, so call it
+after every link is stated.
+
+`package_install()` writes the file once, to `${PROJECT_BINARY_DIR}/THIRD-PARTY-NOTICES.txt`, and
+installs it to `bin` in `Runtime` on every platform. It makes no copy beside a built executable and
+none inside a macOS bundle, so a program that opens its own notices from the build tree copies the
+file from that path. The file is rewritten only when its content changes, and an edit to a licence
+it reproduces re-runs CMake.
+
+Configure fails rather than write a file that is silently short:
+
+| Error | Cause | Remedy |
+|-------|-------|--------|
+| `The Conan package <name> ships no licence under <package>/licenses` | A linked Conan package holds code but no `licenses/` folder. | Make its recipe package its licence, as every ConanCenter recipe must. |
+| `<target> links <item>, which is not a target visible from <directory>` | A namespaced link names an imported target found in a directory below or beside the one that calls `package_install()`, where the walk cannot see it. | Find its package in that directory or above it, find it `GLOBAL`, or set `CMAKE_FIND_PACKAGE_TARGETS_GLOBAL`. |
+| `<target> links <item> through a generator expression THIRD-PARTY-NOTICES.txt cannot read` | A link sits in a generator expression the walk cannot read, such as a condition that nests another or `$<TARGET_PROPERTY:...>`, which could hide a licence. | State the link under a single condition. |
+| `package_create(THIRD_PARTY_NOTICES) was passed in project <project>, but its runtime targets link no third-party work THIRD-PARTY-NOTICES.txt can find` | Nothing third-party was found. | Drop the flag from a package that links no third-party work, or register the work its runtime targets compile in. |
+
 ### Windows one-click installer
 
 By default (`PACKAGE_BUILDER_WINDOWS_ONE_CLICK_INSTALLER ON`), the generated NSIS installer is
@@ -726,6 +792,11 @@ the classic wizard, which showed it for every package, now drops it for a packag
 Every Windows package now installs its `LICENSE` as `bin/LICENSE.txt` (see
 [Create The Package](#create-the-package)). A classic-wizard package that should keep its License
 page is what breaks (see [Upgrading to 5.0.0](#upgrading-to-500)).
+
+5.1.0 adds opt-in third-party notices: a package whose `package_create()` passes
+`THIRD_PARTY_NOTICES` carries `THIRD-PARTY-NOTICES.txt`, the licences of the third-party work its
+runtime targets link (see [Third-party notices](#third-party-notices)). Nothing changes in a
+consuming project.
 
 Before 2.0.0, two minor releases broke existing builds:
 
